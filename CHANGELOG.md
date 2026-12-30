@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.0
+
+- Bug fix to limit export when a battery does not respond anymore. The other batteries can import the electricity until control of the non-responsive battery is possible.
+
 ## 2026.10.0
 
 - Bug fixes.

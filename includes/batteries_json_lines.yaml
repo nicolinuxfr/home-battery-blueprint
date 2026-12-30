@@ -12,6 +12,13 @@
     {% set reserved_discharge = [reserved_balance_power, 0] | max %}
     {% set reserved_charge = [0 - reserved_balance_power, 0] | max %}
   {% endif %}
+  {% if not (slot___SLOT___control_available | bool) %}
+    {% set commanded_discharge = 0 %}
+    {% set commanded_charge = 0 %}
+  {% endif %}
+  {% if slot___SLOT___charge_fallback | bool and not (slot___SLOT___actual_power_usable | bool) %}
+    {% set reserved_charge = 0 %}
+  {% endif %}
   {% set commanded_discharge = [commanded_discharge, battery___SLOT___max_discharge_w | float(0)] | min %}
   {% set commanded_charge = [commanded_charge, battery___SLOT___max_charge_w | float(0)] | min %}
   {% set reserved_discharge = [reserved_discharge, battery___SLOT___max_discharge_w | float(0)] | min %}
@@ -39,6 +46,8 @@
     'can_discharge': slot___SLOT___can_discharge | bool,
     'discharge_available': (slot___SLOT___can_discharge | bool) and not (slot___SLOT___discharge_delivery_stalled | bool) and not charge_direction_confirmed,
     'can_charge': slot___SLOT___can_charge | bool,
+    'control_available': slot___SLOT___control_available | bool,
+    'charge_fallback': slot___SLOT___charge_fallback | bool,
     'commanded_discharge': commanded_discharge,
     'commanded_charge': commanded_charge,
     'current_discharge': reserved_discharge,
@@ -53,6 +62,6 @@
     'response_grace_s': slot___SLOT___response_grace_s | float(0),
     'discharge_delivery_stalled': slot___SLOT___discharge_delivery_stalled | bool,
     'discharge_locked': slot___SLOT___can_discharge and not (battery___SLOT___target_power_uses_absolute_value | bool and off_peak_active | bool) and not (slot___SLOT___discharge_delivery_stalled | bool) and current_target > 0 and not (discharge_cooldown_ok___SLOT__ | bool),
-    'charge_locked': slot___SLOT___can_charge and (current_target < 0 or (battery___SLOT___target_power_uses_absolute_value | bool and off_peak_active | bool and current_target > 0)) and not (charge_cooldown_ok___SLOT__ | bool)
+    'charge_locked': slot___SLOT___can_charge and not (slot___SLOT___charge_fallback | bool) and (current_target < 0 or (battery___SLOT___target_power_uses_absolute_value | bool and off_peak_active | bool and current_target > 0)) and not (charge_cooldown_ok___SLOT__ | bool)
   }] %}
 {% endif %}

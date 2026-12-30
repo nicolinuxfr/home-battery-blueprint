@@ -134,10 +134,52 @@ variables:
   house_power_valid: "{{ is_number(house_power_state) }}"
   house_power_w: "{{ house_power_state | float(0) if house_power_valid | bool else 0 }}"
 
-  # Generated slot state treats actual-power telemetry as a guardrail: only fresh
-  # telemetry can prove that a battery is stalled. When telemetry is old or stale,
-  # allocation falls back to the commanded target and waits for a fresh reading.
+  # Preserve open-loop control when telemetry is simply slow, but prefer
+  # charge candidates that still report data if another has stopped reporting.
   [[generated.slot_state_vars]]
+
+  # A degraded charger may still be healthy but idle. If another charger has
+  # usable feedback (or is deliberately open-loop), try that one first and do
+  # not reserve or credit the degraded charger's unconfirmed charge command.
+  preferred_charge_capable_count: >-
+    {{
+      (1 if slot_1_can_charge | bool and not (slot_1_charge_feedback_degraded | bool) else 0)
+      + (1 if slot_2_can_charge | bool and not (slot_2_charge_feedback_degraded | bool) else 0)
+      + (1 if slot_3_can_charge | bool and not (slot_3_charge_feedback_degraded | bool) else 0)
+      + (1 if slot_4_can_charge | bool and not (slot_4_charge_feedback_degraded | bool) else 0)
+    }}
+  slot_1_charge_fallback: >-
+    {{ slot_1_can_charge | bool
+       and slot_1_charge_feedback_degraded | bool
+       and preferred_charge_capable_count | int(0) > 0 }}
+  slot_2_charge_fallback: >-
+    {{ slot_2_can_charge | bool
+       and slot_2_charge_feedback_degraded | bool
+       and preferred_charge_capable_count | int(0) > 0 }}
+  slot_3_charge_fallback: >-
+    {{ slot_3_can_charge | bool
+       and slot_3_charge_feedback_degraded | bool
+       and preferred_charge_capable_count | int(0) > 0 }}
+  slot_4_charge_fallback: >-
+    {{ slot_4_can_charge | bool
+       and slot_4_charge_feedback_degraded | bool
+       and preferred_charge_capable_count | int(0) > 0 }}
+
+  charge_failover_active: >-
+    {{
+      (slot_1_charge_fallback | bool
+        or (slot_1_used | bool and battery_1_max_charge_w | float(0) > 0
+            and not (slot_1_control_available | bool)))
+      or (slot_2_charge_fallback | bool
+        or (slot_2_used | bool and battery_2_max_charge_w | float(0) > 0
+            and not (slot_2_control_available | bool)))
+      or (slot_3_charge_fallback | bool
+        or (slot_3_used | bool and battery_3_max_charge_w | float(0) > 0
+            and not (slot_3_control_available | bool)))
+      or (slot_4_charge_fallback | bool
+        or (slot_4_used | bool and battery_4_max_charge_w | float(0) > 0
+            and not (slot_4_control_available | bool)))
+    }}
 
   off_peak_active: >-
     {% set entities = expand(off_peak_entities) %}
@@ -158,10 +200,10 @@ variables:
   # targets; short-cooldown batteries take the residual and absorb reductions.
   managed_battery_power_w: >-
     {{
-      (slot_1_effective_balance_power | float(0))
-      + (slot_2_effective_balance_power | float(0))
-      + (slot_3_effective_balance_power | float(0))
-      + (slot_4_effective_balance_power | float(0))
+      (0 if slot_1_charge_fallback | bool and not (slot_1_actual_power_usable | bool) and slot_1_effective_balance_power | float(0) < 0 else slot_1_effective_balance_power | float(0))
+      + (0 if slot_2_charge_fallback | bool and not (slot_2_actual_power_usable | bool) and slot_2_effective_balance_power | float(0) < 0 else slot_2_effective_balance_power | float(0))
+      + (0 if slot_3_charge_fallback | bool and not (slot_3_actual_power_usable | bool) and slot_3_effective_balance_power | float(0) < 0 else slot_3_effective_balance_power | float(0))
+      + (0 if slot_4_charge_fallback | bool and not (slot_4_actual_power_usable | bool) and slot_4_effective_balance_power | float(0) < 0 else slot_4_effective_balance_power | float(0))
     }}
   forced_solar_output_1_w: >-
     {{ slot_1_actual_discharge_w | float(0)
@@ -232,16 +274,16 @@ variables:
   discharge_export_guard_active: "{{ discharge_export_guard_w | float(0) > 0 }}"
   full_solar_existing_charge_w: >-
     {% set ns = namespace(value=0) %}
-    {% if slot_1_can_charge | bool %}
+    {% if slot_1_can_charge | bool and not (slot_1_charge_fallback | bool) %}
       {% set ns.value = ns.value + [0 - (slot_1_current_target_w | float(0)), slot_1_actual_charge_w | float(0) if slot_1_actual_power_usable | bool else 0, 0] | max %}
     {% endif %}
-    {% if slot_2_can_charge | bool %}
+    {% if slot_2_can_charge | bool and not (slot_2_charge_fallback | bool) %}
       {% set ns.value = ns.value + [0 - (slot_2_current_target_w | float(0)), slot_2_actual_charge_w | float(0) if slot_2_actual_power_usable | bool else 0, 0] | max %}
     {% endif %}
-    {% if slot_3_can_charge | bool %}
+    {% if slot_3_can_charge | bool and not (slot_3_charge_fallback | bool) %}
       {% set ns.value = ns.value + [0 - (slot_3_current_target_w | float(0)), slot_3_actual_charge_w | float(0) if slot_3_actual_power_usable | bool else 0, 0] | max %}
     {% endif %}
-    {% if slot_4_can_charge | bool %}
+    {% if slot_4_can_charge | bool and not (slot_4_charge_fallback | bool) %}
       {% set ns.value = ns.value + [0 - (slot_4_current_target_w | float(0)), slot_4_actual_charge_w | float(0) if slot_4_actual_power_usable | bool else 0, 0] | max %}
     {% endif %}
     {{ ns.value }}
@@ -292,21 +334,21 @@ variables:
   [[generated.count_vars]]
   current_total_charge_w: >-
     {{
-      (0 - (slot_1_current_target_w | float(0)) if slot_1_current_target_w | float(0) < 0 else 0)
-      + (0 - (slot_2_current_target_w | float(0)) if slot_2_current_target_w | float(0) < 0 else 0)
-      + (0 - (slot_3_current_target_w | float(0)) if slot_3_current_target_w | float(0) < 0 else 0)
-      + (0 - (slot_4_current_target_w | float(0)) if slot_4_current_target_w | float(0) < 0 else 0)
-      + (slot_1_current_target_w | float(0) if off_peak_active | bool and battery_1_target_power_uses_absolute_value | bool and slot_1_current_target_w | float(0) > 0 else 0)
-      + (slot_2_current_target_w | float(0) if off_peak_active | bool and battery_2_target_power_uses_absolute_value | bool and slot_2_current_target_w | float(0) > 0 else 0)
-      + (slot_3_current_target_w | float(0) if off_peak_active | bool and battery_3_target_power_uses_absolute_value | bool and slot_3_current_target_w | float(0) > 0 else 0)
-      + (slot_4_current_target_w | float(0) if off_peak_active | bool and battery_4_target_power_uses_absolute_value | bool and slot_4_current_target_w | float(0) > 0 else 0)
+      (0 - (slot_1_current_target_w | float(0)) if slot_1_can_charge | bool and not (slot_1_charge_fallback | bool) and slot_1_current_target_w | float(0) < 0 else 0)
+      + (0 - (slot_2_current_target_w | float(0)) if slot_2_can_charge | bool and not (slot_2_charge_fallback | bool) and slot_2_current_target_w | float(0) < 0 else 0)
+      + (0 - (slot_3_current_target_w | float(0)) if slot_3_can_charge | bool and not (slot_3_charge_fallback | bool) and slot_3_current_target_w | float(0) < 0 else 0)
+      + (0 - (slot_4_current_target_w | float(0)) if slot_4_can_charge | bool and not (slot_4_charge_fallback | bool) and slot_4_current_target_w | float(0) < 0 else 0)
+      + (slot_1_current_target_w | float(0) if slot_1_can_charge | bool and not (slot_1_charge_fallback | bool) and off_peak_active | bool and battery_1_target_power_uses_absolute_value | bool and slot_1_current_target_w | float(0) > 0 else 0)
+      + (slot_2_current_target_w | float(0) if slot_2_can_charge | bool and not (slot_2_charge_fallback | bool) and off_peak_active | bool and battery_2_target_power_uses_absolute_value | bool and slot_2_current_target_w | float(0) > 0 else 0)
+      + (slot_3_current_target_w | float(0) if slot_3_can_charge | bool and not (slot_3_charge_fallback | bool) and off_peak_active | bool and battery_3_target_power_uses_absolute_value | bool and slot_3_current_target_w | float(0) > 0 else 0)
+      + (slot_4_current_target_w | float(0) if slot_4_can_charge | bool and not (slot_4_charge_fallback | bool) and off_peak_active | bool and battery_4_target_power_uses_absolute_value | bool and slot_4_current_target_w | float(0) > 0 else 0)
     }}
   current_total_discharge_w: >-
     {{
-      (slot_1_current_target_w | float(0) if slot_1_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_1_target_power_uses_absolute_value | bool) else 0)
-      + (slot_2_current_target_w | float(0) if slot_2_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_2_target_power_uses_absolute_value | bool) else 0)
-      + (slot_3_current_target_w | float(0) if slot_3_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_3_target_power_uses_absolute_value | bool) else 0)
-      + (slot_4_current_target_w | float(0) if slot_4_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_4_target_power_uses_absolute_value | bool) else 0)
+      (slot_1_current_target_w | float(0) if slot_1_control_available | bool and slot_1_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_1_target_power_uses_absolute_value | bool) else 0)
+      + (slot_2_current_target_w | float(0) if slot_2_control_available | bool and slot_2_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_2_target_power_uses_absolute_value | bool) else 0)
+      + (slot_3_current_target_w | float(0) if slot_3_control_available | bool and slot_3_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_3_target_power_uses_absolute_value | bool) else 0)
+      + (slot_4_current_target_w | float(0) if slot_4_control_available | bool and slot_4_current_target_w | float(0) > 0 and not (off_peak_active | bool and battery_4_target_power_uses_absolute_value | bool) else 0)
     }}
   hold_discharge_mode: >-
     {{ current_total_discharge_w >= control_deadband_w
@@ -388,7 +430,7 @@ variables:
   charge_buffer_cooldown_s: >-
     {% set ns = namespace(cooldowns=[]) %}
     {% for battery in batteries %}
-      {% if battery.can_charge %}
+      {% if battery.can_charge and not battery.charge_fallback %}
         {% set ns.cooldowns = ns.cooldowns + [battery.cooldown_s | float(0)] %}
       {% endif %}
     {% endfor %}
@@ -409,7 +451,7 @@ variables:
   responsive_charge_absorber_available: >-
     {% set ns = namespace(available=false) %}
     {% for battery in batteries %}
-      {% if battery.can_charge
+      {% if battery.can_charge and not battery.charge_fallback
             and charge_buffer_cooldown_s | float(-1) >= 0
             and battery.cooldown_s | float(0) == charge_buffer_cooldown_s | float(-1)
             and battery.max_charge | float(0) > battery.current_charge | float(0) %}
@@ -441,7 +483,7 @@ variables:
         {% set ns.candidates = ns.candidates + [battery] %}
       {% endif %}
     {% endfor %}
-    {{ ((ns.candidates | sort(attribute='slot')) | sort(attribute='cooldown_s')) | sort(attribute='soc') }}
+    {{ (((ns.candidates | sort(attribute='slot')) | sort(attribute='cooldown_s')) | sort(attribute='soc')) | sort(attribute='charge_fallback') }}
   emergency_charge_order: >-
     {% set ns = namespace(candidates=[]) %}
     {% for battery in batteries %}
@@ -449,7 +491,7 @@ variables:
         {% set ns.candidates = ns.candidates + [battery] %}
       {% endif %}
     {% endfor %}
-    {{ ((ns.candidates | sort(attribute='slot')) | sort(attribute='cooldown_s')) | sort(attribute='soc') }}
+    {{ (((ns.candidates | sort(attribute='slot')) | sort(attribute='cooldown_s')) | sort(attribute='soc')) | sort(attribute='charge_fallback') }}
   responsive_charge_target_cooldown_s: "{{ charge_buffer_cooldown_s }}"
   opportunistic_charge_threshold_w: >-
     {% if charge_buffer_cooldown_s | float(-1) >= 0 %}
@@ -857,6 +899,13 @@ variables:
   charge_targets: >-
     {% set batteries = emergency_charge_order if emergency_charge_active | bool else charge_order %}
     {% set charge_need = emergency_charge_surplus_w | float(0) if emergency_charge_active | bool else export_surplus_w | float(0) %}
+    {# Once discharge has stopped, a failover must keep already absorbed
+       power as well as catch the remaining export. Otherwise the working
+       charger can oscillate between the total and residual charge. #}
+    {% if charge_failover_active | bool and operating_mode == 'charge'
+          and current_total_discharge_w | float(0) < control_deadband_w | float(0) %}
+      {% set charge_need = [charge_need, export_surplus_w | float(0)] | max %}
+    {% endif %}
     {% set ns = namespace(remaining=[(charge_need | float(0)) - (uncommanded_actual_charge_w | float(0)), 0] | max, t1=0, t2=0, t3=0, t4=0) %}
     {% if operating_mode == 'charge' or emergency_charge_active | bool %}
       {% for battery in batteries %}
@@ -948,6 +997,9 @@ variables:
     {% if operating_mode == 'neutral' %}
       {% for battery in batteries %}
         {% set hold_power = battery.current_target | float(0) %}
+        {% if not battery.control_available or (battery.charge_fallback and hold_power < 0) %}
+          {% set hold_power = 0 %}
+        {% endif %}
         {% set hold_power = [hold_power, battery.max_discharge | float(0)] | min %}
         {% set hold_power = [hold_power, 0 - (battery.max_charge | float(0))] | max %}
         {% if battery.slot == 1 %}
@@ -1126,9 +1178,14 @@ variables:
         'response_grace_s': slot_1_response_grace_s | float(0),
         'discharge_delivery_stalled': slot_1_discharge_delivery_stalled | bool,
         'can_charge': slot_1_can_charge | bool,
+        'control_available': slot_1_control_available | bool,
+        'charge_feedback_degraded': slot_1_charge_feedback_degraded | bool,
+        'charge_fallback': slot_1_charge_fallback | bool,
+        'actual_power_reported_age_s': slot_1_actual_power_reported_age_s | float(999999),
+        'soc_reported_age_s': slot_1_soc_reported_age_s | float(999999),
         'discharge_available': (slot_1_can_discharge | bool) and not (slot_1_discharge_delivery_stalled | bool),
         'discharge_locked': (not (discharge_cooldown_ok_1 | bool)) and slot_1_current_target_w | float(0) > 0 and not (slot_1_discharge_delivery_stalled | bool),
-        'charge_locked': (not (charge_cooldown_ok_1 | bool)) and slot_1_current_target_w | float(0) < 0,
+        'charge_locked': slot_1_can_charge | bool and not (slot_1_charge_fallback | bool) and (not (charge_cooldown_ok_1 | bool)) and slot_1_current_target_w | float(0) < 0,
         'start_from_zero_flow_confirmed': start_from_zero_flow_confirmed_1 | bool,
         'full_solar_charge_stop_required': full_solar_charge_stop_required_1 | bool,
         'should_write_target': should_write_target_power_1 | bool,
@@ -1171,9 +1228,14 @@ variables:
         'response_grace_s': slot_2_response_grace_s | float(0),
         'discharge_delivery_stalled': slot_2_discharge_delivery_stalled | bool,
         'can_charge': slot_2_can_charge | bool,
+        'control_available': slot_2_control_available | bool,
+        'charge_feedback_degraded': slot_2_charge_feedback_degraded | bool,
+        'charge_fallback': slot_2_charge_fallback | bool,
+        'actual_power_reported_age_s': slot_2_actual_power_reported_age_s | float(999999),
+        'soc_reported_age_s': slot_2_soc_reported_age_s | float(999999),
         'discharge_available': (slot_2_can_discharge | bool) and not (slot_2_discharge_delivery_stalled | bool),
         'discharge_locked': (not (discharge_cooldown_ok_2 | bool)) and slot_2_current_target_w | float(0) > 0 and not (slot_2_discharge_delivery_stalled | bool),
-        'charge_locked': (not (charge_cooldown_ok_2 | bool)) and slot_2_current_target_w | float(0) < 0,
+        'charge_locked': slot_2_can_charge | bool and not (slot_2_charge_fallback | bool) and (not (charge_cooldown_ok_2 | bool)) and slot_2_current_target_w | float(0) < 0,
         'start_from_zero_flow_confirmed': start_from_zero_flow_confirmed_2 | bool,
         'full_solar_charge_stop_required': full_solar_charge_stop_required_2 | bool,
         'should_write_target': should_write_target_power_2 | bool,
@@ -1216,9 +1278,14 @@ variables:
         'response_grace_s': slot_3_response_grace_s | float(0),
         'discharge_delivery_stalled': slot_3_discharge_delivery_stalled | bool,
         'can_charge': slot_3_can_charge | bool,
+        'control_available': slot_3_control_available | bool,
+        'charge_feedback_degraded': slot_3_charge_feedback_degraded | bool,
+        'charge_fallback': slot_3_charge_fallback | bool,
+        'actual_power_reported_age_s': slot_3_actual_power_reported_age_s | float(999999),
+        'soc_reported_age_s': slot_3_soc_reported_age_s | float(999999),
         'discharge_available': (slot_3_can_discharge | bool) and not (slot_3_discharge_delivery_stalled | bool),
         'discharge_locked': (not (discharge_cooldown_ok_3 | bool)) and slot_3_current_target_w | float(0) > 0 and not (slot_3_discharge_delivery_stalled | bool),
-        'charge_locked': (not (charge_cooldown_ok_3 | bool)) and slot_3_current_target_w | float(0) < 0,
+        'charge_locked': slot_3_can_charge | bool and not (slot_3_charge_fallback | bool) and (not (charge_cooldown_ok_3 | bool)) and slot_3_current_target_w | float(0) < 0,
         'start_from_zero_flow_confirmed': start_from_zero_flow_confirmed_3 | bool,
         'full_solar_charge_stop_required': full_solar_charge_stop_required_3 | bool,
         'should_write_target': should_write_target_power_3 | bool,
@@ -1261,9 +1328,14 @@ variables:
         'response_grace_s': slot_4_response_grace_s | float(0),
         'discharge_delivery_stalled': slot_4_discharge_delivery_stalled | bool,
         'can_charge': slot_4_can_charge | bool,
+        'control_available': slot_4_control_available | bool,
+        'charge_feedback_degraded': slot_4_charge_feedback_degraded | bool,
+        'charge_fallback': slot_4_charge_fallback | bool,
+        'actual_power_reported_age_s': slot_4_actual_power_reported_age_s | float(999999),
+        'soc_reported_age_s': slot_4_soc_reported_age_s | float(999999),
         'discharge_available': (slot_4_can_discharge | bool) and not (slot_4_discharge_delivery_stalled | bool),
         'discharge_locked': (not (discharge_cooldown_ok_4 | bool)) and slot_4_current_target_w | float(0) > 0 and not (slot_4_discharge_delivery_stalled | bool),
-        'charge_locked': (not (charge_cooldown_ok_4 | bool)) and slot_4_current_target_w | float(0) < 0,
+        'charge_locked': slot_4_can_charge | bool and not (slot_4_charge_fallback | bool) and (not (charge_cooldown_ok_4 | bool)) and slot_4_current_target_w | float(0) < 0,
         'start_from_zero_flow_confirmed': start_from_zero_flow_confirmed_4 | bool,
         'full_solar_charge_stop_required': full_solar_charge_stop_required_4 | bool,
         'should_write_target': should_write_target_power_4 | bool,

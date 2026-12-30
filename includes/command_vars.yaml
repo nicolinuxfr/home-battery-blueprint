@@ -5,6 +5,7 @@ discharge_buffer___SLOT__: >-
      and battery___SLOT___cooldown_seconds | float(0) == discharge_buffer_cooldown_s | float(-1) }}
 charge_buffer___SLOT__: >-
   {{ slot___SLOT___can_charge | bool
+     and not (slot___SLOT___charge_fallback | bool)
      and charge_buffer_cooldown_s | float(-1) >= 0
      and battery___SLOT___cooldown_seconds | float(0) == charge_buffer_cooldown_s | float(-1) }}
 discharge_active___SLOT__: "{{ operating_mode in ['discharge', 'discharge_hold'] and discharge_target___SLOT__ >= control_deadband_w | float(0) }}"
@@ -22,7 +23,7 @@ full_solar_charge_stop_required___SLOT__: >-
        )
      ) }}
 signed_target___SLOT__: >-
-  {% if full_solar_charge_stop_required___SLOT__ | bool %}
+  {% if not (slot___SLOT___control_available | bool) or full_solar_charge_stop_required___SLOT__ | bool %}
     0
   {% elif discharge_active___SLOT__ %}
     {{ discharge_target___SLOT__ | float(0) }}
@@ -175,7 +176,7 @@ should_write_target_power___SLOT__: >-
     false
   {% endif %}
 should_run_discharge_actions___SLOT__: >-
-  {% if not slot___SLOT___has_discharge_actions %}
+  {% if not slot___SLOT___has_discharge_actions or not (slot___SLOT___control_available | bool) %}
     false
   {% elif direction_change_blocked_by_cooldown___SLOT__ | bool %}
     false
@@ -210,7 +211,7 @@ should_run_discharge_actions___SLOT__: >-
            and signed_target___SLOT__ | float(0) < slot___SLOT___current_target_w | float(0)) }}
   {% endif %}
 should_run_charge_actions___SLOT__: >-
-  {% if not slot___SLOT___has_charge_actions %}
+  {% if not slot___SLOT___has_charge_actions or not (slot___SLOT___control_available | bool) %}
     false
   {% elif direction_change_blocked_by_cooldown___SLOT__ | bool %}
     false

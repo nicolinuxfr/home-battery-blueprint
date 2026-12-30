@@ -1,5 +1,10 @@
 slot___SLOT___used: "{{ battery___SLOT___soc_sensor != '' }}"
-slot___SLOT___soc: "{{ states(battery___SLOT___soc_sensor) | float(0) if slot___SLOT___used else 0 }}"
+slot___SLOT___soc_state: "{{ states(battery___SLOT___soc_sensor) if slot___SLOT___used else 'unknown' }}"
+slot___SLOT___soc: "{{ slot___SLOT___soc_state | float(0) }}"
+slot___SLOT___soc_reported_age_s: >-
+  {% set soc_state = states[battery___SLOT___soc_sensor] if slot___SLOT___used else none %}
+  {% set ts = as_timestamp(soc_state.last_reported | default(soc_state.last_updated), 0) if soc_state is not none else 0 %}
+  {{ [run_started_ts | float(0) - ts, 0] | max if ts > 0 else 999999 }}
 slot___SLOT___target_entity_configured: "{{ battery___SLOT___target_power_entity != '' }}"
 slot___SLOT___target_power_state: >-
   {% if slot___SLOT___target_entity_configured %}
@@ -7,6 +12,15 @@ slot___SLOT___target_power_state: >-
   {% else %}
     0
   {% endif %}
+slot___SLOT___control_available: >-
+  {{ slot___SLOT___used | bool
+     and slot___SLOT___target_entity_configured | bool
+     and is_number(slot___SLOT___soc_state)
+     and is_number(slot___SLOT___target_power_state)
+     and (
+       battery___SLOT___availability_sensor == ''
+       or is_state(battery___SLOT___availability_sensor, 'on')
+     ) }}
 slot___SLOT___target_last_changed_ts: >-
   {% if slot___SLOT___target_entity_configured %}
     {% set target_state = states[battery___SLOT___target_power_entity] %}
@@ -55,6 +69,10 @@ slot___SLOT___actual_power_age_s: >-
   {% else %}
     999999
   {% endif %}
+slot___SLOT___actual_power_reported_age_s: >-
+  {% set actual_state = states[battery___SLOT___actual_power_sensor] if slot___SLOT___actual_power_sensor_configured else none %}
+  {% set ts = as_timestamp(actual_state.last_reported | default(actual_state.last_updated), 0) if actual_state is not none else 0 %}
+  {{ [run_started_ts | float(0) - ts, 0] | max if ts > 0 else 999999 }}
 slot___SLOT___actual_power_w: >-
   {% if slot___SLOT___actual_power_state in ['unknown', 'unavailable', 'none', ''] %}
     0
@@ -79,9 +97,22 @@ slot___SLOT___actual_power_stale: >-
 slot___SLOT___actual_power_usable: >-
   {{ slot___SLOT___actual_power_valid | bool
      and not (slot___SLOT___actual_power_stale | bool) }}
+# An unchanged state is not necessarily a lost connection. Only deprioritize
+# optional telemetry when BOTH power and SoC have stopped reporting; an explicit
+# availability sensor is authoritative, even for integrations with static states.
+slot___SLOT___charge_feedback_degraded: >-
+  {{ battery___SLOT___availability_sensor == ''
+     and slot___SLOT___actual_power_sensor_configured | bool
+     and (
+       not (slot___SLOT___actual_power_valid | bool)
+       or (
+         slot___SLOT___actual_power_reported_age_s | float(999999) > actual_power_stale_timeout_s | float(0)
+         and slot___SLOT___soc_reported_age_s | float(999999) > actual_power_stale_timeout_s | float(0)
+       )
+     ) }}
 slot___SLOT___effective_balance_power: >-
   {% set current_target = slot___SLOT___current_target_w | float(0) %}
-  {% if current_target == 0 %}
+  {% if current_target == 0 or not (slot___SLOT___control_available | bool) %}
     {% if slot___SLOT___actual_power_usable | bool %}
       {{ (slot___SLOT___actual_discharge_w | float(0)) - (slot___SLOT___actual_charge_w | float(0)) }}
     {% else %}
@@ -98,7 +129,7 @@ slot___SLOT___effective_balance_power: >-
   {% endif %}
 slot___SLOT___reserved_balance_power: >-
   {% set current_target = slot___SLOT___current_target_w | float(0) %}
-  {% if current_target == 0 %}
+  {% if current_target == 0 or not (slot___SLOT___control_available | bool) %}
     {{ slot___SLOT___effective_balance_power | float(0) }}
   {% elif slot___SLOT___target_age_s | float(0) < slot___SLOT___response_grace_s | float(0) %}
     {{ current_target }}
@@ -123,8 +154,7 @@ slot___SLOT___discharge_delivery_stalled: >-
     false
   {% endif %}
 slot___SLOT___can_discharge: >-
-  {{ slot___SLOT___used
-     and slot___SLOT___target_entity_configured
+  {{ slot___SLOT___control_available | bool
      and battery___SLOT___max_discharge_w | float(0) > 0
      and slot___SLOT___soc | float(0) >= battery___SLOT___min_discharge_soc_pct | float(0) }}
-slot___SLOT___can_charge: "{{ slot___SLOT___used and slot___SLOT___target_entity_configured and battery___SLOT___max_charge_w | float(0) > 0 }}"
+slot___SLOT___can_charge: "{{ slot___SLOT___control_available | bool and battery___SLOT___max_charge_w | float(0) > 0 }}"
